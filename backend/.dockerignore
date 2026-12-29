@@ -2,4 +2,8 @@
 .gitignore
 __pycache__
 pyc*
-
+.venv/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*

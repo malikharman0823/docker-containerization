@@ -1,0 +1,180 @@
+
+# ============================================================
+# WORKFLOW NAME
+# ============================================================
+
+# Name displayed in the GitHub Actions dashboard.
+name: Docker Build and Validation
+
+
+# ============================================================
+# WORKFLOW TRIGGERS
+# ============================================================
+
+# Define when this workflow should execute.
+on:
+
+  # Execute when application or Docker-related files change
+  # on the main or develop branches.
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/docker.yml"
+
+  # Execute when a pull request targeting main changes
+  # application or Docker-related files.
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/docker.yml"
+
+  # Allow manual execution from GitHub Actions.
+  workflow_dispatch:
+
+
+# ============================================================
+# PERMISSIONS
+# ============================================================
+
+# Only read access is required because we are not
+# publishing images to Docker Hub or GHCR.
+permissions:
+  contents: read
+
+
+# ============================================================
+# JOBS
+# ============================================================
+
+jobs:
+
+
+  # ----------------------------------------------------------
+  # JOB 1: VALIDATE DOCKER COMPOSE CONFIGURATION
+  # ----------------------------------------------------------
+
+  compose-validation:
+
+    # Use a GitHub-hosted Ubuntu runner.
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download repository files into the runner.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      # Validate backend Compose configuration.
+      # -f specifies which Compose file to validate.
+      # config -q checks the configuration without printing it.
+      # It does not start containers.
+      - name: Validate backend Compose
+        run: |
+          docker compose \
+            -f backend/compose.yaml \
+            config -q
+
+
+      # Validate frontend Compose configuration.
+      - name: Validate frontend Compose
+        run: |
+          docker compose \
+            -f frontend/compose.yaml \
+            config -q
+
+
+  # ----------------------------------------------------------
+  # JOB 2: BUILD BACKEND DOCKER IMAGE
+  # ----------------------------------------------------------
+
+  backend-image:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download backend source code and Docker configuration.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      # Set up Docker Buildx.
+      # Buildx provides advanced image building and caching.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+
+      # Build the backend Docker image.
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+
+          # Backend directory is the Docker build context.
+          context: ./backend
+
+          # Use the existing lowercase Dockerfile.
+          file: ./backend/dockerfile
+
+          # Build the image but do not publish it.
+          push: false
+
+          # Assign a name and tag to the image.
+          tags: bytechat-backend:ci
+
+          # Reuse previously cached backend build layers.
+          cache-from: type=gha,scope=backend
+
+          # Save updated build layers for future workflows.
+          cache-to: type=gha,mode=max,scope=backend
+
+
+  # ----------------------------------------------------------
+  # JOB 3: BUILD FRONTEND DOCKER IMAGE
+  # ----------------------------------------------------------
+
+  frontend-image:
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # Download frontend source code and configuration.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      # Set up Docker Buildx.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+
+      # Build the frontend Docker image.
+      - name: Build frontend image
+        uses: docker/build-push-action@v6
+        with:
+
+          # Frontend directory is the Docker build context.
+          context: ./frontend
+
+          # Use the existing lowercase Dockerfile.
+          file: ./frontend/dockerfile
+
+          # Do not push the image to a registry.
+          push: false
+
+          # Assign image name and tag.
+          tags: bytechat-frontend:ci
+
+          # Reuse previously cached frontend build layers.
+          cache-from: type=gha,scope=frontend
+
+          # Save updated frontend build layers.
+          cache-to: type=gha,mode=max,scope=frontend

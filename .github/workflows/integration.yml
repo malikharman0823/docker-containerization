@@ -1,0 +1,75 @@
+name: Integration Tests
+
+# Intentionally excludes pull_request triggers so test database secrets
+# are never exposed to untrusted pull requests.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1" # Weekly on Monday at 03:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  integration-tests:
+    name: Live Integration Tests (Isolated Test DB)
+    runs-on: ubuntu-latest
+    env:
+      RUN_INTEGRATION: "1"
+      TEST_SUPABASE_URL: ${{ secrets.TEST_SUPABASE_URL }}
+      TEST_SUPABASE_KEY: ${{ secrets.TEST_SUPABASE_KEY }}
+      LIVE_OLLAMA_BASE_URL: ${{ secrets.TEST_OLLAMA_BASE_URL }}
+      LIVE_OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || 'qwen2.5-coder:1.5b' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+
+      - name: Verify required isolated test secrets are configured
+        run: |
+          if [ -z "$TEST_SUPABASE_URL" ] || [ -z "$TEST_SUPABASE_KEY" ]; then
+            echo "::error::TEST_SUPABASE_URL and TEST_SUPABASE_KEY secrets must be configured (use a dedicated test Supabase project, never production)."
+            exit 1
+          fi
+
+      - name: Verify Supabase connectivity
+        run: |
+          mkdir -p test-reports
+          python -m pytest tests/health/test_database_health.py -m integration \
+            --junitxml=test-reports/integration-db-health-junit.xml \
+            -v
+
+      - name: Check optional Ollama availability
+        run: |
+          if [ -n "$LIVE_OLLAMA_BASE_URL" ]; then
+            curl -fsS --max-time 5 "$LIVE_OLLAMA_BASE_URL/api/tags" > /dev/null
+            echo "Ollama endpoint is reachable."
+          else
+            echo "TEST_OLLAMA_BASE_URL not configured; full live-Ollama roundtrip test will be skipped while Supabase outage/persistence integration tests still run."
+          fi
+
+      - name: Run database and service integration tests
+        run: |
+          python -m pytest tests/integration -m integration \
+            --junitxml=test-reports/integration-junit.xml \
+            --benchmark-output=test-reports/integration-benchmarks.json \
+            -v
+
+      - name: Upload integration test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-reports
+          path: test-reports/
+          if-no-files-found: warn

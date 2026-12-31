@@ -6,7 +6,7 @@ const API_URL =
   async function request(path, method = 'GET', body) {
   let response
   try {
-    response = await fetch(base + path, {
+    response = await fetch(API_URL + path, {
       method,
       headers: body && { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),

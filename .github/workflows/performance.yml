@@ -1,0 +1,118 @@
+name: AI Performance & Live Model Benchmarks
+
+# Designed for a self-hosted runner with Ollama installed and running.
+# Required runner labels: [self-hosted, linux, ollama]
+# Required environment variables / repository variables:
+#   OLLAMA_BASE_URL (default: http://localhost:11434)
+#   OLLAMA_MODEL    (default: qwen2.5-coder:1.5b)
+on:
+  workflow_dispatch:
+    inputs:
+      ai_requests:
+        description: "Number of measured requests for AI benchmarks"
+        required: false
+        default: "5"
+      ai_concurrency:
+        description: "Concurrent workers for AI concurrency benchmark"
+        required: false
+        default: "2"
+      ai_warmup:
+        description: "Warm-up requests before measuring latency"
+        required: false
+        default: "1"
+      ollama_model:
+        description: "Ollama model tag to benchmark"
+        required: false
+        default: "qwen2.5-coder:1.5b"
+  schedule:
+    - cron: "0 4 * * 0" # Weekly on Sunday at 04:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  ai-performance-benchmarks:
+    name: Live Ollama AI & Performance Benchmarks
+    runs-on: [self-hosted, linux, ollama]
+    env:
+      RUN_LIVE_AI: "1"
+      LIVE_OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || 'http://localhost:11434' }}
+      LIVE_OLLAMA_MODEL: ${{ inputs.ollama_model || vars.OLLAMA_MODEL || 'qwen2.5-coder:1.5b' }}
+      PERF_AI_REQUESTS: ${{ inputs.ai_requests || '5' }}
+      PERF_AI_CONCURRENCY: ${{ inputs.ai_concurrency || '2' }}
+      PERF_AI_WARMUP: ${{ inputs.ai_warmup || '1' }}
+      PERF_AI_MAX_SINGLE_S: ${{ vars.PERF_AI_MAX_SINGLE_S || '60' }}
+      PERF_AI_MAX_P95_S: ${{ vars.PERF_AI_MAX_P95_S || '60' }}
+      PERF_AI_MIN_SUCCESS_PCT: ${{ vars.PERF_AI_MIN_SUCCESS_PCT || '95.0' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pytest
+
+      - name: Verify Ollama service availability
+        run: |
+          curl -fsS --max-time 5 "$LIVE_OLLAMA_BASE_URL/api/tags" > /tmp/ollama_tags.json
+          echo "Ollama is reachable at $LIVE_OLLAMA_BASE_URL"
+
+      - name: Verify configured model is installed
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          model = os.environ["LIVE_OLLAMA_MODEL"]
+          with open("/tmp/ollama_tags.json", encoding="utf-8") as fh:
+              models = [m.get("name", "") for m in json.load(fh).get("models", [])]
+          if model not in models and f"{model}:latest" not in models:
+              print(f"ERROR: Model '{model}' not installed. Available: {models}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified model '{model}' is installed.")
+          PY
+
+      - name: Run AI functional, latency, concurrency, and throughput benchmarks
+        run: |
+          mkdir -p test-reports
+          python -m pytest tests/ai tests/performance \
+            -m "live_ai or performance" \
+            --run-live-ai \
+            --ai-requests "$PERF_AI_REQUESTS" \
+            --ai-concurrency "$PERF_AI_CONCURRENCY" \
+            --ai-warmup "$PERF_AI_WARMUP" \
+            --junitxml=test-reports/performance-junit.xml \
+            --benchmark-output=test-reports/performance-benchmarks.json \
+            -v
+
+      - name: Print benchmark summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("test-reports/performance-benchmarks.json")
+          if not p.exists():
+              print("No benchmark JSON report generated.")
+          else:
+              data = json.loads(p.read_text(encoding="utf-8"))
+              print("Execution summary:", json.dumps(data.get("execution_summary", {}), indent=2))
+              for b in data.get("benchmarks", []):
+                  print(
+                      f"- {b['name']}: avg={b['latency_ms']['avg']}ms "
+                      f"p50={b['latency_ms']['p50']}ms p95={b['latency_ms']['p95']}ms "
+                      f"p99={b['latency_ms']['p99']}ms rps={b['requests_per_second']} "
+                      f"tps={b['tokens_per_second']} success={b['success_percentage']}%"
+                  )
+          PY
+
+      - name: Upload performance and AI benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-benchmark-reports
+          path: test-reports/
+          if-no-files-found: warn
